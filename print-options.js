@@ -1,0 +1,226 @@
+function multipleChoiceNumberFromAnswer(answer) {
+  const value = String(answer ?? "").trim()
+    .replace(/^(?:정답|답)\s*[:：]?\s*/, "")
+    .replace(/^(?:\$\$?|\\\(|\\\[)\s*/, "")
+    .replace(/^\\displaystyle\s*/, "");
+  for (const symbols of ["①②③④⑤","❶❷❸❹❺","➀➁➂➃➄","⓵⓶⓷⓸⓹","⑴⑵⑶⑷⑸"]) {
+    const index = symbols.indexOf(value[0]);
+    if (value && index >= 0) return "①②③④⑤"[index];
+  }
+  const numbered = value.match(/^(?:[（(]([1-5])[）)]|([1-5])\s*번(?:\s|$))/);
+  return numbered ? "①②③④⑤"[Number(numbered[1] || numbered[2]) - 1] : "";
+}
+
+function answerContainsMath(value) {
+  return /\\[a-zA-Z]+|\$[^$]+\$|[\^_{}=√∛∜∫∑±∞π]|[\da-zA-Z][+−*/-]/.test(String(value));
+}
+
+function questionTypeFromAnswer(answer, richText) {
+  if (multipleChoiceNumberFromAnswer(answer)) return "multiple";
+  const value = String(answer ?? "").trim().replace(/[０-９]/g, digit => String(digit.charCodeAt(0) - 0xff10));
+  return /^[+−-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || answerContainsMath(value) ||
+    richText?.some(part => part.type === "equation") ? "short" : "multiple";
+}
+
+const answerPrintCss = `
+.answers-table td:nth-child(2){overflow-wrap:normal;word-break:normal}
+.answers-table .answer-value{display:inline-block;white-space:nowrap;vertical-align:middle}
+.answers-table .answer-value .math{display:inline-block;vertical-align:middle}
+`;
+
+function formatAnswerHtml(question, renderMath, escapeHtml) {
+  const choice = multipleChoiceNumberFromAnswer(question.answer);
+  if (choice) return `<span class="answer-value">${choice}</span>`;
+  function text(value) {
+    value = String(value ?? "");
+    const delimiters = /\$\$([\s\S]+?)\$\$|\$([^$\n]+)\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g;
+    let html = "", end = 0, matched = false;
+    for (const match of value.matchAll(delimiters)) {
+      matched = true;
+      html += escapeHtml(value.slice(end,match.index)) + renderMath((match[1] ?? match[2] ?? match[3] ?? match[4]).trim());
+      end = match.index + match[0].length;
+    }
+    if (matched) return html + escapeHtml(value.slice(end));
+    if (answerContainsMath(value) && (!/[가-힣]/.test(value) || /\\text\s*\{/.test(value))) return renderMath(value.trim());
+    return escapeHtml(value);
+  }
+  const richText = question.answerRichText;
+  const html = Array.isArray(richText) && richText.length ? richText.map(part =>
+    part.type === "equation" ? renderMath(part.equation?.expression || "") : text(part.plain_text ?? part.text?.content ?? "")
+  ).join("") : text(question.answer);
+  return `<span class="answer-value">${html}</span>`;
+}
+
+function answerPropertyName(value, subject) {
+  const legacy = { classification: "분류", topic: subject === "korean" ? "주제" : "단원", unit: "단원", source: "출처" };
+  return legacy[value] || value || (subject === "korean" ? "분류" : "단원");
+}
+
+function arrangeQuestionGroups(groups, separateTypes = true) {
+  if (!separateTypes) return groups;
+  const multiple = [], short = [];
+  for (const group of groups) {
+    const selected = group.questions.filter(question => question.type === "multiple");
+    const written = group.questions.filter(question => question.type === "short");
+    if (selected.length) multiple.push({ ...group, id: group.id + ":multiple", questions: selected, relatedQuestions: group.questions });
+    if (written.length) short.push({ ...group, id: group.id + ":short", questions: written,
+      passageHtml: selected.length ? "" : group.passageHtml, relatedQuestions: group.questions });
+  }
+  return [...multiple, ...short];
+}
+
+function formatQuestionRanges(questions) {
+  const values = [...new Set(questions.map(question => question.displayNumber))].sort((a, b) => a - b);
+  const result = [];
+  for (let index = 0; index < values.length; index++) {
+    const first = values[index];
+    let last = first;
+    while (values[index + 1] === last + 1) last = values[++index];
+    result.push(first === last ? String(first) : `${first}<span class="range-tilde">∼</span>${last}`);
+  }
+  return "[" + result.join(", ") + "]";
+}
+
+function typeHeading(type) { return type === "multiple" ? "5지선다형" : "단답형"; }
+
+function layoutMathPaper(content, options, api) {
+  const bottom = 1067.28, x = [87.9, 436.56], width = 317.6;
+  const pages = [api.newPage()], plan = [], questions = content.questions;
+  if (questions[0]?.renderedHeightPt > bottom - (options.separateTypes !== false ? 290.85 : 227.67)) pages[0].compact = true;
+  let page = 0, column = 0, index = 0, previousType = null;
+  const base = () => page === 0 && !pages[0].compact ? 227.67 : 156.81;
+  const nextColumn = () => { column++; if (column === 2) { column = 0; page++; pages.push(api.newPage()); } };
+  while (index < questions.length) {
+    const type = questions[index].type;
+    const heading = options.separateTypes !== false && previousType !== type;
+    const compactHeading = heading && page === 0 && column === 0 && pages[0].compact;
+    const top = compactHeading ? 156.81 : heading ? page === 0 && !pages[0].compact ? 290.85 : 201.87 : base();
+    const candidates = [];
+    for (let scan = index; scan < questions.length && scan < index + 3; scan++) {
+      if (options.separateTypes !== false && questions[scan].type !== type) break;
+      candidates.push(questions[scan]);
+    }
+    const secondSlot = page === 0 && !pages[0].compact ? 643.71 : 623;
+    let count = 1;
+    if (options.subject === "math") {
+      const slots = [secondSlot - top, bottom - secondSlot];
+      if (candidates.length >= 2 && candidates.slice(0, 2).every((question, columnSlot) =>
+        question.points !== 4 && question.renderedHeightPt + (question.type === "short" ? 225 : 170) <= slots[columnSlot]
+      )) count = 2;
+    } else {
+      const compact = question => question.difficulty !== "최상" && !question.hasFigure && question.renderedHeightPt <= 320;
+      if (candidates.length >= 2 && candidates.slice(0, 2).every(compact)) count = 2;
+      if (candidates.length >= 3 && candidates.every(question => ["하", "중"].includes(question.difficulty) && question.densityClass === "S")) count = 3;
+    }
+    const slotsFor = count => count === 3 ? [top, top + (bottom - top) / 3, top + 2 * (bottom - top) / 3]
+      : count === 2 ? [top, secondSlot] : [top];
+    let slots = slotsFor(count);
+    while (count > 1 && candidates.slice(0, count).some((question, slot) => slots[slot] + question.renderedHeightPt > (slots[slot + 1] ?? bottom) - (slot < count - 1 ? 26 : .15))) {
+      count--; slots = slotsFor(count);
+    }
+    if (top + candidates[0].renderedHeightPt > bottom - .15) {
+      if (page > 0 && candidates[0].renderedHeightPt > bottom - top - .15) throw new Error(`${candidates[0].name}: 문항과 유형 머리말이 한 단보다 큽니다.`);
+      nextColumn(); continue;
+    }
+    if (heading) {
+      const label = typeHeading(type), labelWidth = type === "multiple" ? 110.52 : 79.26;
+      if (compactHeading) pages[0].items.push(api.item(87.72, 111, `<div class="compact-type-box">${label}</div>`, labelWidth));
+      else if (page === 0 && column === 0) Object.assign(pages[0], { label, labelLeft: 87.72, labelWidth });
+      else pages[page].items.push(api.item(x[column] - .18, page === 0 && !pages[0].compact ? 231.06 : 160.14, `<div class="type-box">${label}</div>`, labelWidth));
+    }
+    for (let slot = 0; slot < count; slot++) {
+      const question = questions[index++];
+      pages[page].items.push(api.item(x[column], slots[slot], api.question(question, options.subject), width, { questionId: question.id }));
+      const entry = { id: question.id, displayNumber: question.displayNumber, sourceNumber: question.sourceNumber,
+        renderedHeightPt: question.renderedHeightPt, densityClass: question.densityClass,
+        page: page + 1, column: column + 1, slot: slot + 1, x: x[column], y: slots[slot] };
+      Object.assign(question, { page: entry.page, column: entry.column, slot: entry.slot });
+      plan.push(entry);
+    }
+    previousType = type;
+    if (index < questions.length) nextColumn();
+  }
+  return { pages, plan };
+}
+
+function layoutAnswerColumns(heights, headerHeight, bottom) {
+  const pages = [];
+  let start = 0;
+  while (start < heights.length) {
+    const top = pages.length ? 156.81 : 227.67;
+    const capacity = bottom - top - headerHeight + .05;
+    function fitColumn(from) {
+      let total = 0, end = from;
+      while (end < heights.length && total + heights[end] <= capacity) total += heights[end++];
+      return end;
+    }
+    let middle = fitColumn(start);
+    const end = fitColumn(middle);
+    if (middle === start || (middle < heights.length && end === middle)) {
+      throw new Error("정답지 한 행이 한 단을 초과합니다.");
+    }
+    if (end === heights.length && end - start > 1) {
+      const total = heights.slice(start, end).reduce((sum, row) => sum + row, 0);
+      let leftHeight = 0, imbalance = Infinity;
+      for (let split = start + 1; split < end; split++) {
+        leftHeight += heights[split - 1];
+        const rightHeight = total - leftHeight;
+        if (leftHeight <= capacity && rightHeight <= capacity && Math.abs(leftHeight - rightHeight) < imbalance) {
+          middle = split;
+          imbalance = Math.abs(leftHeight - rightHeight);
+        }
+      }
+    }
+    pages.push({ top, ranges: middle === end ? [[start, end]] : [[start, middle], [middle, end]] });
+    start = end;
+  }
+  return pages;
+}
+
+function keepScoreLabelsTogether(html) {
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  const blocks = [...container.querySelectorAll("p,.choice,.condition")].filter(block => !block.querySelector("p,.choice,.condition"));
+  if (!blocks.length) blocks.push(container);
+  for (const block of blocks) {
+    const nodes = [], walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let node, text = "";
+    while ((node = walker.nextNode())) {
+      if (node.parentElement.closest(".score-label,.katex-mathml,annotation,script,style")) continue;
+      nodes.push({ node, start: text.length, end: text.length + node.textContent.length });
+      text += node.textContent;
+    }
+    for (const match of [...text.matchAll(/\[\s*\d+(?:\.\d+)?\s*점\s*\]/g)].reverse()) {
+      const first = nodes.find(entry => entry.start <= match.index && entry.end > match.index);
+      const lastOffset = match.index + match[0].length;
+      const last = nodes.find(entry => entry.start < lastOffset && entry.end >= lastOffset);
+      if (!first || !last) continue;
+      const range = document.createRange();
+      range.setStart(first.node, match.index - first.start); range.setEnd(last.node, lastOffset - last.start);
+      const span = document.createElement("span"); span.className = "score-label";
+      span.append(range.extractContents()); range.insertNode(span);
+    }
+  }
+  return container.innerHTML;
+}
+
+function validatePrintInlineLayout(doc) {
+  const issues = [];
+  for (const label of doc.querySelectorAll(".bracket-label")) {
+    const labelBox = label.getBoundingClientRect();
+    const walker = doc.createTreeWalker(label.closest(".bracket-line"), NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.parentElement.closest(".bracket-label") || !node.textContent.trim()) continue;
+      const range = doc.createRange(); range.selectNodeContents(node);
+      if ([...range.getClientRects()].some(box => Math.min(box.right, labelBox.right) - Math.max(box.left, labelBox.left) > .5 &&
+          Math.min(box.bottom, labelBox.bottom) - Math.max(box.top, labelBox.top) > .5)) {
+        issues.push({ reason: "bracket-text-overlap", label: label.textContent }); break;
+      }
+    }
+  }
+  for (const score of doc.querySelectorAll(".score-label")) {
+    if (score.getClientRects().length !== 1) issues.push({ reason: "split-score", text: score.textContent });
+  }
+  return issues;
+}

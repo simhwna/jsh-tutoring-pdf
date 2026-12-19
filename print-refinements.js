@@ -1,0 +1,344 @@
+const printRefinementCss = `
+.small,.subject,.laterSubject,.compactTitle{font-family:ExamGuideSans,PrintFallback,sans-serif!important}
+.question,.question *,.passage,.passage *,.measure-source,.measure-source *,.answers-table,.answers-table *{color:#000!important}
+.question svg [stroke]:not([stroke="none"]),.answers-table svg [stroke]:not([stroke="none"]){stroke:#000!important}
+.question .katex svg [fill]:not([fill="none"]),.answers-table .katex svg [fill]:not([fill="none"]){fill:#000!important}
+.figure img[data-print-width]{width:var(--print-image-width)!important;max-width:100%;height:auto;margin-inline:auto}
+`;
+
+function answerThirdValue(question, property) {
+  const value = question.answerProperties?.[property] ?? (property === "단원" ? question.unit :
+    property === "주제" ? question.topic : property === "출처" ? question.sourceOrganization : question.classification);
+  if (property === "출처" && /^(평가원|교육청|LEET)$/i.test(String(value ?? "").trim())) {
+    return question.name || question.answerProperties?.["이름"] || "";
+  }
+  return value;
+}
+
+const originalQuestionNumber = /^[\s\u200b-\u200f\u2060]*((?:[0-9０-９][\u200b-\u200f\u2060]*){1,3})[\s\u200b-\u200f\u2060]*[.．․](?![\u200b-\u200f\u2060]*[0-9０-９])[\s\u200b-\u200f\u2060]*/;
+
+function stripPrintedSourceNumber(html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const body = template.content;
+  for (const block of body.children) {
+    if (block.matches(".figure")) continue;
+    if (!block.matches("p,.condition")) break;
+    const nodes = body.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let leadingText = "";
+    const leadingNodes = [];
+    for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+      if (node.parentElement.closest(".math")) break;
+      leadingNodes.push(node);
+      leadingText += node.data;
+      if (leadingText.length >= 64) break;
+    }
+    if (!block.textContent.replace(/[\s\u200b-\u200f\u2060]/g, "") && !block.querySelector(".math")) continue;
+    const label = leadingText.match(originalQuestionNumber);
+    if (!label) break;
+    let remaining = label[0].length;
+    for (const node of leadingNodes) {
+      const length = Math.min(remaining, node.length);
+      node.deleteData(0, length);
+      remaining -= length;
+      if (!remaining) break;
+    }
+    if (!block.textContent.trim() && !block.querySelector(".math,img")) block.remove();
+    return template.innerHTML;
+  }
+  return html;
+}
+
+function printPercentile(values, fraction) {
+  const ordered = [...values].sort((a,b) => a-b);
+  return ordered[Math.min(ordered.length-1, Math.floor((ordered.length-1)*fraction))] || 0;
+}
+
+const digitSampleWidth = 12, digitSampleHeight = 18;
+const printLabelTemplates = new Map();
+
+function digitSignature(points, stride, x, y, width, height) {
+  const cells = new Float32Array(digitSampleWidth * digitSampleHeight);
+  const scaleX = digitSampleWidth / width, scaleY = digitSampleHeight / height;
+  for (const point of points) {
+    const px = point % stride - x, py = Math.floor(point / stride) - y;
+    const left = px * scaleX, top = py * scaleY;
+    const right = (px + 1) * scaleX, bottom = (py + 1) * scaleY;
+    for (let row = Math.floor(top); row < Math.min(digitSampleHeight, bottom); row++) {
+      const coveredHeight = Math.min(row + 1, bottom) - Math.max(row, top);
+      for (let column = Math.floor(left); column < Math.min(digitSampleWidth, right); column++) {
+        const coveredWidth = Math.min(column + 1, right) - Math.max(column, left);
+        cells[row * digitSampleWidth + column] += coveredHeight * coveredWidth;
+      }
+    }
+  }
+  return cells;
+}
+
+function getPrintLabelTemplates(kind) {
+  if (printLabelTemplates.has(kind)) return printLabelTemplates.get(kind);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 96;
+  const context = canvas.getContext("2d", {willReadFrequently:true});
+  const templates = [];
+  const fonts = kind === "upright" ? ['"Times New Roman"', "Arial", "serif", "sans-serif"] : ['"Times New Roman"', "Arial"];
+  const angles = kind === "tilted" ? [-50, -30, -15, 15, 30, 50] : [0];
+  const characters = kind === "capital" ? "ABCDEFGHJKLMNPQRSTUVWXYZ" : "0123456789";
+  for (const font of fonts) {
+    for (const weight of kind === "upright" ? [400, 700] : [400]) {
+      context.font = `${weight} 76px ${font}`;
+      for (const digit of characters) {
+        for (const angle of angles) {
+          const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians);
+          context.clearRect(0, 0, 96, 96);
+          context.setTransform(cosine, sine, -sine, cosine, 48, 48);
+          context.fillText(digit, -22, 24);
+          context.resetTransform();
+          const pixels = context.getImageData(0, 0, 96, 96).data;
+          let left = 96, top = 96, right = 0, bottom = 0;
+          const ink = [];
+          for (let p = 0; p < 96 * 96; p++) {
+            if (pixels[p * 4 + 3] < 128) continue;
+            const x = p % 96, y = Math.floor(p / 96);
+            left = Math.min(left, x); right = Math.max(right, x);
+            top = Math.min(top, y); bottom = Math.max(bottom, y);
+            ink.push(p);
+          }
+          if (!ink.length) continue;
+          const width = right - left + 1, height = bottom - top + 1;
+          templates.push({digit, aspect:width / height, signature:digitSignature(ink, 96, left, top, width, height)});
+        }
+      }
+    }
+  }
+  printLabelTemplates.set(kind, templates);
+  return templates;
+}
+
+function scorePrintLabel(signature, aspect, kind) {
+  const scores = new Map();
+  for (const template of getPrintLabelTemplates(kind)) {
+    if (Math.abs(Math.log(aspect / template.aspect)) > .45) continue;
+    let overlap = 0, total = 0;
+    for (let i = 0; i < signature.length; i++) {
+      overlap += Math.min(signature[i], template.signature[i]);
+      total += signature[i] + template.signature[i];
+    }
+    const score = 2 * overlap / total;
+    scores.set(template.digit, Math.max(score, scores.get(template.digit) || 0));
+  }
+  const [best, next] = [...scores.values()].sort((a, b) => b - a);
+  const scoreFloor = kind === "capital" ? .76 : kind === "tilted" ? .70 : .72;
+  return best >= scoreFloor && best - (next || 0) >= .035 ? best : 0;
+}
+
+function diagramDigitMetrics(digits) {
+  let diagramHeight = 0, repeatedDigits = false;
+  // Use the largest coherent label size, so a small axis label can't hide
+  // oversized digits elsewhere in the same figure.
+  for (const digit of digits) {
+    const matches = digits.filter(candidate => Math.abs(candidate.h - digit.h) <= Math.max(2, digit.h * .15)).length;
+    if ((matches >= 2 || digit.score >= .89) && digit.h >= diagramHeight) {
+      diagramHeight = digit.h;
+      repeatedDigits = matches >= 2;
+    }
+  }
+  return {diagramHeight, repeatedDigits};
+}
+
+// Estimate the dominant printed letter height, without sending an image to an
+// OCR service. Rulers are removed only from the analysis mask. Digits can be
+// recognized individually when labels are spaced apart in a figure.
+function detectImageTextMetrics(rgba, width, height) {
+  const count = width*height, ink = new Uint8Array(count);
+  let colored = 0;
+  for (let p=0; p<count; p++) {
+    const i=p*4, alpha=rgba[i+3]/255;
+    const r=255+(rgba[i]-255)*alpha, g=255+(rgba[i+1]-255)*alpha, b=255+(rgba[i+2]-255)*alpha;
+    const dark=Math.min(r,g,b);
+    if (Math.max(r,g,b)-dark>28 && dark<220) colored++;
+    if (dark<165) ink[p]=1;
+  }
+  const horizontal=Math.max(35,Math.floor(width*.4)), vertical=Math.max(35,Math.floor(height*.35));
+  const ruledRows = [], ruledColumns = [];
+  const originalInk = ink.slice();
+  for (let y=0; y<height; y++) {
+    let start=-1;
+    for (let x=0; x<=width; x++) {
+      if (x<width && ink[y*width+x]) { if(start<0) start=x; }
+      else if(start>=0) {
+        if(x-start>=horizontal) {
+          if(x-start>=width*.75) ruledRows.push(y);
+          ink.fill(0,y*width+start,y*width+x);
+        }
+        start=-1;
+      }
+    }
+  }
+  for (let x=0; x<width; x++) {
+    let start=-1;
+    for (let y=0; y<=height; y++) {
+      if (y<height && originalInk[y*width+x]) { if(start<0) start=y; }
+      else if(start>=0) {
+        if(y-start>=vertical) {
+          if(y-start>=height*.35) ruledColumns.push(x);
+          for(let row=start;row<y;row++) ink[row*width+x]=0;
+        }
+        start=-1;
+      }
+    }
+  }
+  const countRulers = offsets => offsets.filter((offset,index) => !index || offset-offsets[index-1]>4).length;
+  const table = countRulers(ruledRows)>=3 && countRulers(ruledColumns)>=2;
+  const queue=new Int32Array(count), components=[], digits=[], capitals=[];
+  for (let p=0; p<count; p++) {
+    if(!ink[p]) continue;
+    let head=0,tail=1,area=0,x0=p%width,x1=x0,y0=Math.floor(p/width),y1=y0;
+    queue[0]=p;ink[p]=0;
+    while(head<tail) {
+      const index=queue[head++],x=index%width,y=Math.floor(index/width);area++;
+      x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+      for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++) {
+        const nx=x+dx,ny=y+dy;
+        if(nx<0||nx>=width||ny<0||ny>=height) continue;
+        const next=ny*width+nx;
+        if(ink[next]) {ink[next]=0;queue[tail++]=next;}
+      }
+    }
+    const w=x1-x0+1,h=y1-y0+1,density=area/(w*h);
+    if(h<5||w<2||h>height*.32||w>width*.4||w/h>3.2||h/w>9||area<8||density<.06||density>.88) continue;
+    components.push({x:x0,y:y0,w,h,area,cx:(x0+x1)/2,cy:(y0+y1)/2});
+    if (h >= Math.max(12, width * .024) && w/h >= .23 && w/h <= 1.15 && density >= .12) {
+      const signature = digitSignature(queue.subarray(0, tail), width, x0, y0, w, h);
+      const digit = !table && (scorePrintLabel(signature, w/h, "upright") ||
+        (height >= width * .65 ? scorePrintLabel(signature, w/h, "tilted") : 0));
+      if (digit) digits.push({h, score:digit});
+      else if (w/h >= .42) {
+        const capital = scorePrintLabel(signature, w/h, "capital");
+        if (capital) capitals.push({h, score:capital});
+      }
+    }
+  }
+  const capitalMetrics = diagramDigitMetrics(capitals);
+  const digitMetrics = {...diagramDigitMetrics(digits), capitalHeight:capitalMetrics.repeatedDigits ? capitalMetrics.diagramHeight : 0};
+  if(components.length<8) return {height:0,confidence:0,colored,table,...digitMetrics};
+  const clusters=[];
+  for(const component of [...components].sort((a,b)=>a.h-b.h)) {
+    let cluster=clusters.find(candidate=>Math.abs(candidate.height-component.h)<=Math.max(2,candidate.height*.18));
+    if(!cluster) {cluster={height:component.h,members:[]};clusters.push(cluster);}
+    cluster.members.push(component);
+    cluster.height=printPercentile(cluster.members.map(item=>item.h),.5);
+  }
+  let best=null;
+  for(const cluster of clusters) {
+    if(cluster.members.length<6) continue;
+    const h=cluster.height, lines=[];
+    for(const component of [...cluster.members].sort((a,b)=>a.cy-b.cy)) {
+      let line=lines.find(candidate=>Math.abs(candidate.cy-component.cy)<=h*.4);
+      if(!line) {line={cy:component.cy,members:[]};lines.push(line);}
+      line.members.push(component);
+      line.cy=line.members.reduce((sum,item)=>sum+item.cy,0)/line.members.length;
+    }
+    const accepted=[];let runs=0;
+    for(const line of lines) {
+      let run=[];
+      function finish() {
+        if(run.length>=3 && run.at(-1).x+run.at(-1).w-run[0].x>=h*1.5) {accepted.push(...run);runs++;}
+        run=[];
+      }
+      for(const item of line.members.sort((a,b)=>a.x-b.x)) {
+        if(run.length && item.x-(run.at(-1).x+run.at(-1).w)>h*3) finish();
+        run.push(item);
+      }
+      finish();
+    }
+    if(accepted.length<6) continue;
+    const score=accepted.length*Math.sqrt(h),confidence=Math.min(1,accepted.length/16)*Math.min(1,runs/2);
+    if(!best||score>best.score) best={height:printPercentile(accepted.map(item=>item.h),.65),confidence,score};
+  }
+  // Disconnected Hangul radicals can be shorter than a syllable. Merge their
+  // aligned vertical bands only when multiple rows support the same height.
+  if(best) {
+    const rows=new Uint16Array(height);
+    for(const component of components) if(component.h>=best.height*.4 && component.h<=best.height*1.5) {
+      for(let y=component.y;y<component.y+component.h;y++) rows[y]+=component.w;
+    }
+    const bands=[];let start=-1,last=-1;
+    for(let y=0;y<=height;y++) {
+      if(y<height&&rows[y]>=Math.max(4,width*.008)) {if(start<0)start=y;last=y;}
+      else if(start>=0 && y-last>Math.max(2,Math.min(6,best.height*.2))) {bands.push(last-start+1);start=-1;}
+    }
+    const plausible=bands.filter(h=>h>=best.height*1.6&&h<=best.height*2.6);
+    if(plausible.length>=2 && plausible.length>=bands.length*.5) best.height=printPercentile(plausible,.5);
+  }
+  return {height:best?.height||0,confidence:best?.confidence||0,colored,table,...digitMetrics};
+}
+
+function printMonochromeImage(image) {
+  const limit=4096,scale=Math.min(1,limit/Math.max(image.naturalWidth,image.naturalHeight));
+  const canvas=document.createElement("canvas");
+  canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+  const context=canvas.getContext("2d",{willReadFrequently:true});
+  context.fillStyle="#fff";context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);
+  const data=context.getImageData(0,0,canvas.width,canvas.height);
+  for(let i=0;i<data.data.length;i+=4) {
+    const gray=Math.min(data.data[i],data.data[i+1],data.data[i+2]);
+    data.data[i]=gray;data.data[i+1]=gray;data.data[i+2]=gray;
+  }
+  context.putImageData(data,0,0);return canvas.toDataURL("image/png");
+}
+
+async function harmonizePrintImages(session, content) {
+  const cache=new Map();
+  for(const article of session.document.querySelectorAll(content ? ".question" : ".measure-source")) {
+    const question=content?.questions.find(item=>item.id===article.dataset.questionId);
+    if(content&&!question) continue;
+    const qcontent=content ? article.querySelector(".qcontent") : article,style=getComputedStyle(qcontent);
+    const reference=document.createElement("canvas").getContext("2d");
+    const em=parseFloat(style.fontSize) || 15;
+    function letterHeight(text, family, low, high) {
+      reference.font=`400 ${em}px ${family}`;
+      const sample=reference.measureText(text);
+      const inkHeight=(sample.actualBoundingBoxAscent||0)+(sample.actualBoundingBoxDescent||0);
+      return Math.min(em*high,Math.max(em*low,inkHeight));
+    }
+    const textHeight=letterHeight("가",style.fontFamily,.72,.86);
+    const digitHeight=letterHeight("0","KaTeX_Main, serif",.64,.78);
+    const capitalHeight=letterHeight("A","KaTeX_Main, serif",.64,.78);
+    for(const image of qcontent.querySelectorAll(".figure img")) {
+      try {
+        await image.decode();
+        let data=cache.get(image.src);
+        if(!data) {
+          const scale=Math.min(1,1200/Math.max(image.naturalWidth,image.naturalHeight));
+          const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
+          const context=canvas.getContext("2d",{willReadFrequently:true});
+          context.fillStyle="#fff";context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);
+          data={...detectImageTextMetrics(context.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height),analysisWidth:canvas.width,analysisHeight:canvas.height};
+          if(data.colored>5) data.monochrome=printMonochromeImage(image);
+          cache.set(image.src,data);
+        }
+        const box=image.getBoundingClientRect();
+        const imageScale = box.width / data.analysisWidth;
+        const letterRatio = data.confidence >= .7 ? data.height * imageScale / (data.table ? digitHeight : textHeight) : 0;
+        const diagramRatio = data.diagramHeight * imageScale / digitHeight;
+        const capitalRatio = data.capitalHeight * imageScale / capitalHeight;
+        const tallLabelledDiagram = data.repeatedDigits && data.analysisHeight >= data.analysisWidth * .65;
+        const diagramThreshold = tallLabelledDiagram ? 1.34 : 1.8;
+        const labelRatio = Math.max(diagramRatio > diagramThreshold ? diagramRatio : 0, !data.diagramHeight && capitalRatio > 1.42 ? capitalRatio : 0);
+        const letteringRatio = Math.max(letterRatio > 1.8 ? letterRatio : 0, labelRatio);
+        if(letteringRatio) {
+          const target = letteringRatio <= 1.8 && (tallLabelledDiagram || capitalRatio === letteringRatio) ? 1.03 : 1.15;
+          const ratio=Math.max(.18,target/letteringRatio);
+          const width=Math.min(box.width*.75,Math.max(40,box.width*.75*ratio));
+          image.style.setProperty("width",width+"pt","important");
+          image.style.setProperty("--print-image-width",width+"pt");
+          image.dataset.printWidth=String(width);
+        }
+        if(data.monochrome) {image.src=data.monochrome;await image.decode();}
+      } catch { /* Leave uncertain or unreadable image sizing unchanged. */ }
+      await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    if(question) question.html=qcontent.innerHTML;
+  }
+}
