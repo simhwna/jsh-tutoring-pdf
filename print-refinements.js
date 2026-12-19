@@ -16,8 +16,9 @@ function answerThirdValue(question, property) {
 }
 
 const originalQuestionNumber = /^[\s\u200b-\u200f\u2060]*((?:[0-9０-９][\u200b-\u200f\u2060]*){1,3})[\s\u200b-\u200f\u2060]*[.．․](?![\u200b-\u200f\u2060]*[0-9０-９])[\s\u200b-\u200f\u2060]*/;
+const longSourceNumber = /^[\s\u200b-\u200f\u2060]*((?:[0-9０-９][\u200b-\u200f\u2060]*){4,6})[\s\u200b-\u200f\u2060]*[.．․](?![\u200b-\u200f\u2060]*[0-9０-９])[\s\u200b-\u200f\u2060]*/;
 
-function stripPrintedSourceNumber(html) {
+function stripPrintedSourceNumber(html, sourceNumber) {
   const template = document.createElement("template");
   template.innerHTML = html;
   const body = template.content;
@@ -34,7 +35,9 @@ function stripPrintedSourceNumber(html) {
       if (leadingText.length >= 64) break;
     }
     if (!block.textContent.replace(/[\s\u200b-\u200f\u2060]/g, "") && !block.querySelector(".math")) continue;
-    const label = leadingText.match(originalQuestionNumber);
+    const long = leadingText.match(longSourceNumber);
+    const label = leadingText.match(originalQuestionNumber) ||
+      (long && Number(long[1].normalize('NFKC').replace(/[\u200b-\u200f\u2060]/g, '')) === sourceNumber ? long : null);
     if (!label) break;
     let remaining = label[0].length;
     for (const node of leadingNodes) {
@@ -56,6 +59,10 @@ function printPercentile(values, fraction) {
 
 const digitSampleWidth = 12, digitSampleHeight = 18;
 const printLabelTemplates = new Map();
+const labelCharacters = {
+  digit: "0123456789", capital: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", lower: "abcdefghijklmnopqrstuvwxyz",
+  greek: "αβγδεθλμπρστφωΔΣΩ", hangul: "가나다라마바사아자차카타파하점축수명원칸형행열앞뒤위아래좌우중끝",
+};
 
 function digitSignature(points, stride, x, y, width, height) {
   const cells = new Float32Array(digitSampleWidth * digitSampleHeight);
@@ -81,18 +88,20 @@ function getPrintLabelTemplates(kind) {
   canvas.width = canvas.height = 96;
   const context = canvas.getContext("2d", {willReadFrequently:true});
   const templates = [];
-  const fonts = kind === "upright" ? ['"Times New Roman"', "Arial", "serif", "sans-serif"] : ['"Times New Roman"', "Arial"];
-  const angles = kind === "tilted" ? [-50, -30, -15, 15, 30, 50] : [0];
-  const characters = kind === "capital" ? "ABCDEFGHJKLMNPQRSTUVWXYZ" : "0123456789";
+  const fonts = kind === "hangul" ? ['"Malgun Gothic"', '"Batang"'] : ['"Times New Roman"', "Arial"];
+  const angles = kind === "tilted" ? [-45, -25, -12, 12, 25, 45] : [0];
+  const characters = labelCharacters[kind] || labelCharacters.digit;
+  context.textAlign = 'center';
+  context.textBaseline = 'alphabetic';
   for (const font of fonts) {
-    for (const weight of kind === "upright" ? [400, 700] : [400]) {
-      context.font = `${weight} 76px ${font}`;
-      for (const digit of characters) {
+    for (const style of ['digit', 'capital'].includes(kind) ? ['400', '700'] : kind === 'lower' ? ['400', 'italic 400'] : ['400']) {
+      context.font = `${style} 68px ${font}`;
+      for (const glyph of new Set(characters)) {
         for (const angle of angles) {
           const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians);
           context.clearRect(0, 0, 96, 96);
           context.setTransform(cosine, sine, -sine, cosine, 48, 48);
-          context.fillText(digit, -22, 24);
+          context.fillText(glyph, 0, 23);
           context.resetTransform();
           const pixels = context.getImageData(0, 0, 96, 96).data;
           let left = 96, top = 96, right = 0, bottom = 0;
@@ -106,7 +115,7 @@ function getPrintLabelTemplates(kind) {
           }
           if (!ink.length) continue;
           const width = right - left + 1, height = bottom - top + 1;
-          templates.push({digit, aspect:width / height, signature:digitSignature(ink, 96, left, top, width, height)});
+          templates.push({glyph, aspect:width / height, signature:digitSignature(ink, 96, left, top, width, height)});
         }
       }
     }
@@ -125,31 +134,31 @@ function scorePrintLabel(signature, aspect, kind) {
       total += signature[i] + template.signature[i];
     }
     const score = 2 * overlap / total;
-    scores.set(template.digit, Math.max(score, scores.get(template.digit) || 0));
+    scores.set(template.glyph, Math.max(score, scores.get(template.glyph) || 0));
   }
-  const [best, next] = [...scores.values()].sort((a, b) => b - a);
-  const scoreFloor = kind === "capital" ? .76 : kind === "tilted" ? .70 : .72;
-  return best >= scoreFloor && best - (next || 0) >= .035 ? best : 0;
+  const [best, next] = [...scores].sort((a, b) => b[1] - a[1]);
+  const floor = kind === 'hangul' ? .78 : kind === 'tilted' ? .72 : .74;
+  if (!best || best[1] < floor || (best[1] < .88 && best[1] - (next?.[1] || 0) < .024)) return null;
+  return { glyph: best[0], kind: kind === 'tilted' ? 'digit' : kind, score: best[1] };
 }
 
-function diagramDigitMetrics(digits) {
-  let diagramHeight = 0, repeatedDigits = false;
-  // Use the largest coherent label size, so a small axis label can't hide
-  // oversized digits elsewhere in the same figure.
-  for (const digit of digits) {
-    const matches = digits.filter(candidate => Math.abs(candidate.h - digit.h) <= Math.max(2, digit.h * .15)).length;
-    if ((matches >= 2 || digit.score >= .89) && digit.h >= diagramHeight) {
-      diagramHeight = digit.h;
-      repeatedDigits = matches >= 2;
-    }
+function recognizePrintGlyph(signature, aspect, rotated) {
+  const matches = [];
+  for (const kind of Object.keys(labelCharacters)) {
+    if (kind === 'hangul' && aspect < .59) continue;
+    const match = scorePrintLabel(signature, aspect, kind);
+    if (match) matches.push(match);
   }
-  return {diagramHeight, repeatedDigits};
+  if (rotated && !matches.some(match => match.score >= .84)) {
+    const angledDigit = scorePrintLabel(signature, aspect, 'tilted');
+    if (angledDigit) matches.push(angledDigit);
+  }
+  return matches.sort((a, b) => b.score - a.score)[0];
 }
 
 // Estimate the dominant printed letter height, without sending an image to an
-// OCR service. Rulers are removed only from the analysis mask. Digits can be
-// recognized individually when labels are spaced apart in a figure.
-function detectImageTextMetrics(rgba, width, height) {
+// OCR service. Rulers are removed only from the analysis mask.
+function detectImageTextMetrics(rgba, width, height, minGlyphHeight = 8) {
   const count = width*height, ink = new Uint8Array(count);
   let colored = 0;
   for (let p=0; p<count; p++) {
@@ -190,7 +199,7 @@ function detectImageTextMetrics(rgba, width, height) {
   }
   const countRulers = offsets => offsets.filter((offset,index) => !index || offset-offsets[index-1]>4).length;
   const table = countRulers(ruledRows)>=3 && countRulers(ruledColumns)>=2;
-  const queue=new Int32Array(count), components=[], digits=[], capitals=[];
+  const queue=new Int32Array(count), components=[], labels=[], fragments=[];
   for (let p=0; p<count; p++) {
     if(!ink[p]) continue;
     let head=0,tail=1,area=0,x0=p%width,x1=x0,y0=Math.floor(p/width),y1=y0;
@@ -206,22 +215,38 @@ function detectImageTextMetrics(rgba, width, height) {
       }
     }
     const w=x1-x0+1,h=y1-y0+1,density=area/(w*h);
-    if(h<5||w<2||h>height*.32||w>width*.4||w/h>3.2||h/w>9||area<8||density<.06||density>.88) continue;
+    if (fragments.length < 800 && h>=2 && h<=height*.42 && w>=2 && w<=width*.24 && w/h<=1.6 && area>=5 &&
+        density>=.09 && (h>=minGlyphHeight*.48 || h<=8)) {
+      fragments.push({x:x0,y:y0,w,h,points:queue.slice(0,tail)});
+    }
+    if(h<5||w<2||h>height*.42||w>width*.4||w/h>3.2||h/w>10||area<8||density<.06||density>.97) continue;
     components.push({x:x0,y:y0,w,h,area,cx:(x0+x1)/2,cy:(y0+y1)/2});
-    if (h >= Math.max(12, width * .024) && w/h >= .23 && w/h <= 1.15 && density >= .12) {
+    if (h >= minGlyphHeight && w/h >= .15 && w/h <= 1.28 && density >= .12) {
       const signature = digitSignature(queue.subarray(0, tail), width, x0, y0, w, h);
-      const digit = !table && (scorePrintLabel(signature, w/h, "upright") ||
-        (height >= width * .65 ? scorePrintLabel(signature, w/h, "tilted") : 0));
-      if (digit) digits.push({h, score:digit});
-      else if (w/h >= .42) {
-        const capital = scorePrintLabel(signature, w/h, "capital");
-        if (capital) capitals.push({h, score:capital});
-      }
+      const glyph = recognizePrintGlyph(signature, w/h, !table && height >= width * .65);
+      if (glyph) labels.push({...glyph,x:x0,y:y0,w,h});
     }
   }
-  const capitalMetrics = diagramDigitMetrics(capitals);
-  const digitMetrics = {...diagramDigitMetrics(digits), capitalHeight:capitalMetrics.repeatedDigits ? capitalMetrics.diagramHeight : 0};
-  if(components.length<8) return {height:0,confidence:0,colored,table,...digitMetrics};
+  // Dotted letters and disconnected strokes can be separate pixel components.
+  for (const lower of fragments) {
+    if (lower.h < minGlyphHeight * .6) continue;
+    const upper = fragments.find(part => part.h < lower.h * .55 &&
+      part.y + part.h <= lower.y && lower.y - part.y - part.h <= lower.h * .42 &&
+      Math.min(part.x + part.w, lower.x + lower.w) - Math.max(part.x, lower.x) > 0);
+    if (!upper) continue;
+    const x = Math.min(upper.x,lower.x), y = upper.y;
+    const w = Math.max(upper.x+upper.w,lower.x+lower.w)-x, h = lower.y+lower.h-y;
+    if (h < minGlyphHeight || w / h > 1.3) continue;
+    const points = new Int32Array(upper.points.length+lower.points.length);
+    points.set(upper.points); points.set(lower.points,upper.points.length);
+    const glyph = recognizePrintGlyph(digitSignature(points,width,x,y,w,h),w/h,false);
+    if (glyph?.score >= .79) {
+      const duplicate = labels.findIndex(label => label.x === lower.x && label.y === lower.y);
+      if (duplicate >= 0) labels.splice(duplicate, 1);
+      labels.push({...glyph,x,y,w,h});
+    }
+  }
+  if(components.length<8) return {height:0,confidence:0,colored,table,labels};
   const clusters=[];
   for(const component of [...components].sort((a,b)=>a.h-b.h)) {
     let cluster=clusters.find(candidate=>Math.abs(candidate.height-component.h)<=Math.max(2,candidate.height*.18));
@@ -271,7 +296,7 @@ function detectImageTextMetrics(rgba, width, height) {
     const plausible=bands.filter(h=>h>=best.height*1.6&&h<=best.height*2.6);
     if(plausible.length>=2 && plausible.length>=bands.length*.5) best.height=printPercentile(plausible,.5);
   }
-  return {height:best?.height||0,confidence:best?.confidence||0,colored,table,...digitMetrics};
+  return {height:best?.height||0,confidence:best?.confidence||0,colored,table,labels};
 }
 
 function printMonochromeImage(image) {
@@ -282,10 +307,35 @@ function printMonochromeImage(image) {
   context.fillStyle="#fff";context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);
   const data=context.getImageData(0,0,canvas.width,canvas.height);
   for(let i=0;i<data.data.length;i+=4) {
-    const gray=Math.min(data.data[i],data.data[i+1],data.data[i+2]);
+    const gray=Math.round(data.data[i]*.2126+data.data[i+1]*.7152+data.data[i+2]*.0722);
     data.data[i]=gray;data.data[i+1]=gray;data.data[i+2]=gray;
   }
   context.putImageData(data,0,0);return canvas.toDataURL("image/png");
+}
+
+function printFigureWidth(box, image, metrics, reference, math, fullImage) {
+  const scale = box.width / metrics.analysisWidth;
+  const letters = metrics.height * scale / (metrics.table ? reference.digit : reference.text);
+  const observations = metrics.labels.map(label => ({ ...label, ratio: label.h * scale / reference.glyph(label) }));
+  const confirmed = observations.filter(label => label.score >= .76 || observations.some(other =>
+    other !== label && Math.abs(other.ratio-label.ratio) <= label.ratio*.15));
+  const labelSize = confirmed.length === 1 ? confirmed[0].ratio : printPercentile(confirmed.map(label => label.ratio), .75);
+  const bodySize = confirmed.length !== 1 && metrics.confidence >= .7 && (!labelSize || letters <= labelSize * 1.45) ? letters : 0;
+  const agreedSize = Math.max(bodySize, labelSize);
+  const letterLimit = labelSize ? 1.18 : 1.5;
+  let width = box.width;
+  if (agreedSize > letterLimit) width *= 1.04 / agreedSize;
+
+  if (math && !fullImage) {
+    const aspectHeight = image.naturalHeight / image.naturalWidth;
+    if (box.height > 320 && aspectHeight > .65) width = Math.min(width, 303 / aspectHeight);
+    // Avoid turning a low-resolution scan into a large, blurry illustration.
+    if (box.width > 180 && image.naturalWidth < box.width * .96) width = Math.min(width, image.naturalWidth * .85);
+    // Keep real labels readable when a detail is smaller than the dominant glyph size.
+    if (labelSize > .5) width = Math.max(width, Math.min(box.width, box.width * .94 / labelSize));
+    if (!metrics.table) width = Math.max(Math.min(box.width, labelSize ? 52 : 112), width);
+  }
+  return Math.min(width, box.width) * .75;
 }
 
 async function harmonizePrintImages(session, content) {
@@ -293,7 +343,7 @@ async function harmonizePrintImages(session, content) {
   for(const article of session.document.querySelectorAll(content ? ".question" : ".measure-source")) {
     const question=content?.questions.find(item=>item.id===article.dataset.questionId);
     if(content&&!question) continue;
-    const qcontent=content ? article.querySelector(".qcontent") : article,style=getComputedStyle(qcontent);
+    const qcontent=content ? article.querySelector(".qcontent") : article,style=session.window.getComputedStyle(qcontent);
     const reference=document.createElement("canvas").getContext("2d");
     const em=parseFloat(style.fontSize) || 15;
     function letterHeight(text, family, low, high) {
@@ -304,33 +354,43 @@ async function harmonizePrintImages(session, content) {
     }
     const textHeight=letterHeight("가",style.fontFamily,.72,.86);
     const digitHeight=letterHeight("0","KaTeX_Main, serif",.64,.78);
-    const capitalHeight=letterHeight("A","KaTeX_Main, serif",.64,.78);
+    const glyphHeights = new Map();
+    const glyph = label => {
+      if (!glyphHeights.has(label.glyph)) {
+        const family = label.kind === 'hangul' ? style.fontFamily : 'KaTeX_Main, serif';
+        const bounds = ['lower', 'greek'].includes(label.kind) ? [.43,.77] : label.kind === 'hangul' ? [.69,.87] : [.59,.78];
+        glyphHeights.set(label.glyph,letterHeight(label.glyph,family,...bounds));
+      }
+      return glyphHeights.get(label.glyph);
+    };
+    const math=!!question&&!article.classList.contains("korean");
     for(const image of qcontent.querySelectorAll(".figure img")) {
       try {
         await image.decode();
+        const fullImage = !!image.closest('.full-image');
         let data=cache.get(image.src);
         if(!data) {
-          const scale=Math.min(1,1200/Math.max(image.naturalWidth,image.naturalHeight));
-          const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
-          const context=canvas.getContext("2d",{willReadFrequently:true});
-          context.fillStyle="#fff";context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);
-          data={...detectImageTextMetrics(context.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height),analysisWidth:canvas.width,analysisHeight:canvas.height};
+          const initial = image.src;
+          let raster = readPrintFigure(image, 1200);
+          if (math && !fullImage && question.loadOriginalFigure && raster.width / raster.height >= .5 && raster.width / raster.height <= 2.4) {
+            const restored = await restorePrintGrid(raster, question.loadOriginalFigure);
+            if (restored?.src) {
+              image.src = restored.src;
+              await image.decode();
+              raster = readPrintFigure(image, 1200);
+            } else if (restored) {
+              content.warnings.push({ code: 'clipped-grid', name: question.name });
+            }
+          }
+          const imageWidth = image.getBoundingClientRect().width;
+          const visibleGlyphSize = Math.max(7, Math.round((em * .40) * raster.width / (imageWidth || raster.width)));
+          data={...detectImageTextMetrics(raster.rgba,raster.width,raster.height,visibleGlyphSize),analysisWidth:raster.width,restored:image.src!==initial?image.src:null};
           if(data.colored>5) data.monochrome=printMonochromeImage(image);
-          cache.set(image.src,data);
+          if (!data.restored && !question?.loadOriginalFigure) cache.set(initial,data);
         }
         const box=image.getBoundingClientRect();
-        const imageScale = box.width / data.analysisWidth;
-        const letterRatio = data.confidence >= .7 ? data.height * imageScale / (data.table ? digitHeight : textHeight) : 0;
-        const diagramRatio = data.diagramHeight * imageScale / digitHeight;
-        const capitalRatio = data.capitalHeight * imageScale / capitalHeight;
-        const tallLabelledDiagram = data.repeatedDigits && data.analysisHeight >= data.analysisWidth * .65;
-        const diagramThreshold = tallLabelledDiagram ? 1.34 : 1.8;
-        const labelRatio = Math.max(diagramRatio > diagramThreshold ? diagramRatio : 0, !data.diagramHeight && capitalRatio > 1.42 ? capitalRatio : 0);
-        const letteringRatio = Math.max(letterRatio > 1.8 ? letterRatio : 0, labelRatio);
-        if(letteringRatio) {
-          const target = letteringRatio <= 1.8 && (tallLabelledDiagram || capitalRatio === letteringRatio) ? 1.03 : 1.15;
-          const ratio=Math.max(.18,target/letteringRatio);
-          const width=Math.min(box.width*.75,Math.max(40,box.width*.75*ratio));
+        const width=printFigureWidth(box,image,data,{ text:textHeight, digit:digitHeight, glyph },math,fullImage);
+        if(width < box.width*.75-.5) {
           image.style.setProperty("width",width+"pt","important");
           image.style.setProperty("--print-image-width",width+"pt");
           image.dataset.printWidth=String(width);

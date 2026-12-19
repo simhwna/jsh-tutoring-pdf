@@ -15,17 +15,23 @@ function answerContainsMath(value) {
   return /\\[a-zA-Z]+|\$[^$]+\$|[\^_{}=√∛∜∫∑±∞π]|[\da-zA-Z][+−*/-]/.test(String(value));
 }
 
-function questionTypeFromAnswer(answer, richText) {
+function questionTypeFromAnswer(answer, richText, mathQuestionHtml) {
   if (multipleChoiceNumberFromAnswer(answer)) return "multiple";
   const value = String(answer ?? "").trim().replace(/[０-９]/g, digit => String(digit.charCodeAt(0) - 0xff10));
-  return /^[+−-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || answerContainsMath(value) ||
-    richText?.some(part => part.type === "equation") ? "short" : "multiple";
+  if (/^[+−-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || answerContainsMath(value) ||
+      richText?.some(part => part.type === "equation")) return "short";
+  if (mathQuestionHtml) {
+    const markers = new Set(mathQuestionHtml.match(/[①②③④⑤]/g) || []);
+    if (markers.size < 5 && !/class="figure full-image"/.test(mathQuestionHtml)) return "short";
+  }
+  return "multiple";
 }
 
 const answerPrintCss = `
 .answers-table td:nth-child(2){overflow-wrap:normal;word-break:normal}
-.answers-table .answer-value{display:inline-block;white-space:nowrap;vertical-align:middle}
-.answers-table .answer-value .math{display:inline-block;vertical-align:middle}
+.answers-table .answer-value{display:inline-block;vertical-align:middle}
+.answers-table .answer-value .math{display:inline-block;white-space:nowrap;vertical-align:middle}
+.answers-table .answer-step{display:block}
 `;
 
 function formatAnswerHtml(question, renderMath, escapeHtml) {
@@ -41,6 +47,10 @@ function formatAnswerHtml(question, renderMath, escapeHtml) {
       end = match.index + match[0].length;
     }
     if (matched) return html + escapeHtml(value.slice(end));
+    if (/^\s*\d+\s*단계\s*[:：]/.test(value)) {
+      return value.split(/[,;\n]\s*(?=\d+\s*단계\s*[:：])/).map(step =>
+        `<span class="answer-step">${escapeHtml(step.trim())}</span>`).join("");
+    }
     if (answerContainsMath(value) && (!/[가-힣]/.test(value) || /\\text\s*\{/.test(value))) return renderMath(value.trim());
     return escapeHtml(value);
   }
@@ -83,10 +93,29 @@ function formatQuestionRanges(questions) {
 
 function typeHeading(type) { return type === "multiple" ? "5지선다형" : "단답형"; }
 
+function commonMathPrintSubject(questions) {
+  const first = /^(다항식|복소수와 이차방정식|이차방정식과 이차함수|여러 가지 방정식과 부등식|방정식과 부등식|경우의 수|순열과 조합|행렬)$/;
+  const second = /^(도형의 방정식|평면좌표|직선의 방정식|원의 방정식|도형의 이동|집합|명제|집합과 명제|함수|함수와 그래프|유리함수|무리함수)$/;
+  const units = questions.map(question => String(question.unit || "").trim());
+  if (units.length && units.every(unit => first.test(unit))) return "공통수학1";
+  if (units.length && units.every(unit => second.test(unit))) return "공통수학2";
+  return "공통수학";
+}
+
+function kiceMathColumn(questions, index, options, top, second, bottom) {
+  const first = questions[index], next = questions[index + 1];
+  if (first.renderedHeightPt + top > bottom - 1) return [];
+  if (!next || (options.separateTypes !== false && next.type !== first.type)) return [top];
+  const fit = (question, room) => !(question.points >= 4) &&
+    question.renderedHeightPt + (question.type === "short" ? 225 : 170) <= room;
+  return fit(first, second - top) && fit(next, bottom - second) ? [top, second] : [top];
+}
+
 function layoutMathPaper(content, options, api) {
   const bottom = 1067.28, x = [87.9, 436.56], width = 317.6;
   const pages = [api.newPage()], plan = [], questions = content.questions;
-  if (questions[0]?.renderedHeightPt > bottom - (options.separateTypes !== false ? 290.85 : 227.67)) pages[0].compact = true;
+  const firstTypeTop = options.subject === 'math' ? 290.85 : 268;
+  if (questions[0]?.renderedHeightPt > bottom - (options.separateTypes !== false ? firstTypeTop : 227.67)) pages[0].compact = true;
   let page = 0, column = 0, index = 0, previousType = null;
   const base = () => page === 0 && !pages[0].compact ? 227.67 : 156.81;
   const nextColumn = () => { column++; if (column === 2) { column = 0; page++; pages.push(api.newPage()); } };
@@ -94,32 +123,29 @@ function layoutMathPaper(content, options, api) {
     const type = questions[index].type;
     const heading = options.separateTypes !== false && previousType !== type;
     const compactHeading = heading && page === 0 && column === 0 && pages[0].compact;
-    const top = compactHeading ? 156.81 : heading ? page === 0 && !pages[0].compact ? 290.85 : 201.87 : base();
-    const candidates = [];
-    for (let scan = index; scan < questions.length && scan < index + 3; scan++) {
-      if (options.separateTypes !== false && questions[scan].type !== type) break;
-      candidates.push(questions[scan]);
-    }
-    const secondSlot = page === 0 && !pages[0].compact ? 643.71 : 623;
-    let count = 1;
-    if (options.subject === "math") {
-      const slots = [secondSlot - top, bottom - secondSlot];
-      if (candidates.length >= 2 && candidates.slice(0, 2).every((question, columnSlot) =>
-        question.points !== 4 && question.renderedHeightPt + (question.type === "short" ? 225 : 170) <= slots[columnSlot]
-      )) count = 2;
+    const firstPage = page === 0 && !pages[0].compact;
+    const top = compactHeading ? 156.81 : heading ? firstPage ? firstTypeTop : options.subject === 'math' ? 201.87 : 194 : base();
+    let slots;
+    if (options.subject === 'math') {
+      slots = kiceMathColumn(questions,index,options,top,firstPage ? 643.71 : 623,bottom);
     } else {
-      const compact = question => question.difficulty !== "최상" && !question.hasFigure && question.renderedHeightPt <= 320;
-      if (candidates.length >= 2 && candidates.slice(0, 2).every(compact)) count = 2;
-      if (candidates.length >= 3 && candidates.every(question => ["하", "중"].includes(question.difficulty) && question.densityClass === "S")) count = 3;
+      slots = [];
+      let cursor = top;
+      for (let scan = index; scan < questions.length && scan < index + 3; scan++) {
+        const question = questions[scan];
+        if (options.separateTypes !== false && question.type !== type) break;
+        const demanding = question.points >= 4 || ["상", "최상"].includes(question.difficulty);
+        const workSpace = question.type === "short" ? (demanding ? 165 : 135) : (demanding ? 125 : 98);
+        const end = cursor + question.renderedHeightPt;
+        if (end > bottom - 1 || (slots.length && end + workSpace > bottom)) break;
+        slots.push(cursor);
+        cursor = end + workSpace;
+      }
+      const stretch = Math.min(30, Math.max(0, bottom - cursor) / Math.max(1, slots.length));
+      for (let slot = 1; slot < slots.length; slot++) slots[slot] += stretch * slot;
     }
-    const slotsFor = count => count === 3 ? [top, top + (bottom - top) / 3, top + 2 * (bottom - top) / 3]
-      : count === 2 ? [top, secondSlot] : [top];
-    let slots = slotsFor(count);
-    while (count > 1 && candidates.slice(0, count).some((question, slot) => slots[slot] + question.renderedHeightPt > (slots[slot + 1] ?? bottom) - (slot < count - 1 ? 26 : .15))) {
-      count--; slots = slotsFor(count);
-    }
-    if (top + candidates[0].renderedHeightPt > bottom - .15) {
-      if (page > 0 && candidates[0].renderedHeightPt > bottom - top - .15) throw new Error(`${candidates[0].name}: 문항과 유형 머리말이 한 단보다 큽니다.`);
+    if (!slots.length) {
+      if (page > 0) throw new Error(`${questions[index].name}: 문항과 유형 머리말이 한 단보다 큽니다.`);
       nextColumn(); continue;
     }
     if (heading) {
@@ -128,7 +154,7 @@ function layoutMathPaper(content, options, api) {
       else if (page === 0 && column === 0) Object.assign(pages[0], { label, labelLeft: 87.72, labelWidth });
       else pages[page].items.push(api.item(x[column] - .18, page === 0 && !pages[0].compact ? 231.06 : 160.14, `<div class="type-box">${label}</div>`, labelWidth));
     }
-    for (let slot = 0; slot < count; slot++) {
+    for (let slot = 0; slot < slots.length; slot++) {
       const question = questions[index++];
       pages[page].items.push(api.item(x[column], slots[slot], api.question(question, options.subject), width, { questionId: question.id }));
       const entry = { id: question.id, displayNumber: question.displayNumber, sourceNumber: question.sourceNumber,

@@ -28,6 +28,13 @@ const mathPaperCss = `
 .math-side-table-row > .prose { margin:0;text-indent:0 }
 .math-side-table-row .print-math-table,.math-side-table-row .source-table,.math-side-table-row .figure { margin:0 }
 .math-side-table-row .figure img { margin-inline:auto }
+.math-side-figure-row { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,41%);gap:9pt;align-items:start }
+.math-side-figure-row > .figure { margin:0 0 6pt }
+.question .math-side-figure-row > .prose { margin:0 }
+.question .qcontent > .math-side-figure-row:first-child > .prose { text-indent:calc(var(--number-width,19pt) - 11.28pt) }
+.question .math-side-figure-row .math { text-indent:0 }
+.question .figure-caption { text-align:center;margin-top:3pt;font-size:.94em }
+.question .print-step-label { white-space:nowrap }
 `;
 
 function splitPrintArray(text, delimiter) {
@@ -145,6 +152,29 @@ function formatPrintQuestionHtml(html, { korean, multipleChoice }) {
   const root = template.content;
   if (multipleChoice) normalizePrintChoices(root);
   if (korean) return template.innerHTML;
+  for (const paragraph of root.querySelectorAll('.prose,.condition')) {
+    const walker = paragraph.ownerDocument.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.parentElement.closest('.math') && /\[\s*\d+\s*단계\s*\]/.test(node.data)) nodes.push(node);
+    }
+    for (const node of nodes) {
+      const children = paragraph.ownerDocument.createDocumentFragment();
+      let cursor = 0;
+      for (const marker of node.data.matchAll(/\[\s*\d+\s*단계\s*\]/g)) {
+        const text = node.data.slice(cursor, marker.index);
+        children.append(text.trimEnd());
+        if (text.trim() || (cursor === 0 && node.previousSibling?.textContent.trim())) children.append(document.createElement('br'));
+        const label = document.createElement('span');
+        label.className = 'print-step-label';
+        label.textContent = marker[0];
+        children.append(label);
+        cursor = marker.index + marker[0].length;
+      }
+      children.append(node.data.slice(cursor));
+      node.replaceWith(children);
+    }
+  }
 
   // Preserve the reading order of a graph referred to in the middle of a stem.
   const figures = [...root.children].filter(block => block.matches(".figure:not(.full-image)"));
@@ -190,6 +220,19 @@ function formatPrintQuestionHtml(html, { korean, multipleChoice }) {
     sideBySide.className = "math-side-table-row";
     paragraph.before(sideBySide);
     sideBySide.append(paragraph, table);
+  }
+  for (const figure of [...root.children].filter(block => block.matches('.figure:not(.full-image)'))) {
+    const before = figure.previousElementSibling, after = figure.nextElementSibling;
+    if (after?.matches('p.prose') && /^\s*[[（(〈<]\s*(?:그림|표)\s*\d+\s*[\]）)〉>]\s*$/.test(after.textContent)) {
+      after.classList.add('figure-caption');
+      figure.append(after);
+    }
+    if (before?.matches('p.prose') && /(?:오른쪽|우측)\s*그림/.test(before.textContent)) {
+      const row = document.createElement('div');
+      row.className = 'math-side-figure-row';
+      before.before(row);
+      row.append(before, figure);
+    }
   }
   return template.innerHTML;
 }
