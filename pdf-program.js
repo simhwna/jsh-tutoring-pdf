@@ -445,6 +445,7 @@ async function retryPrintClear() {
 async function mh(t=!1){if(!Ds){ke("refresh").disabled=!0;try{let e=ke("subject").value,r=await Es(new Qa,e);if(e!==ke("subject").value)return;Xa(r),El("Notion \uC5F0\uACB0\uB428","ok"),t||an('')}catch(e){Xa(null),El("\uC5F0\uACB0 \uD655\uC778 \uD544\uC694","error"),an(e.message,"error")}finally{ke("refresh").disabled=!1}}}async function ZL(){
   if(Ds)return;
   Wa=new AbortController;gh(true);J7();an('');mi=null;
+  ke('materials-status').hidden=true;
   let downloadsStarted=false;
   try {
     const options=KL(),client=new Qa({signal:Wa.signal});
@@ -464,6 +465,8 @@ async function mh(t=!1){if(!Ds){ke("refresh").disabled=!0;try{let e=ke("subject"
     downloadsStarted=true;
     let downloadError;
     try { await prepareDownloadSet(Cs); } catch(error) { downloadError=error; }
+    kl('노션 교재 목록에 등록 중');
+    mi.materialReceipt=await updateMaterialsList(Cs,options,mi,selection.selectedPages);
     await finishPrintClear(options.subject, selection.selectedPages);
     if(downloadError)an(downloadError.message,'error');
     ke('results').hidden=false;
@@ -487,8 +490,13 @@ async function YL(){
     Cs=Cs.filter(file=>file.kind!=='answer');
     for(const answer of answers)Q7(answer);
     kl('다운로드 준비 중');
-    await prepareDownloadSet(Cs);
-    an('');
+    let downloadError;
+    try { await prepareDownloadSet(Cs); } catch(error) { downloadError=error; }
+    if(mi.materialReceipt){
+      kl('노션 교재 목록의 정답지 갱신 중');
+      mi.materialReceipt=await updateMaterialsList(Cs,options,mi,undefined,mi.materialReceipt);
+    }
+    if(downloadError)an(downloadError.message,'error');
   } catch(error) {
     an(error.name==='AbortError'?'작업을 취소했습니다.':error.message,'error');
   } finally { gh(false);Wa=null; }
