@@ -135,9 +135,9 @@ function layoutMathPaper(content, options, api) {
   const pages = [api.newPage()], plan = [], questions = content.questions;
   if (questions.length && options.subject === "common") {
     // Notion multi-select values arrive joined with a middle dot in answerProperties.
-    const names = questions.flatMap(question => (question.answerProperties?.["과목"] ?? "").split(" · "));
+    const names = questions.flatMap(question => String(question.answerProperties?.["과목"] ?? "").split(" · "));
     // The answer renderer, including answer-only regeneration, reuses these question objects.
-    schoolMathCoverLabels.set(questions[0], schoolMathSubjectNames(names).join(" · "));
+    schoolMathCoverLabels.set(questions[0], schoolMathSubjectNames(names).join(" · ") || "과목 미지정");
   } else if (questions.length) {
     schoolMathCoverLabels.delete(questions[0]);
   }

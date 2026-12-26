@@ -89,6 +89,33 @@ function updatePdfDownloadLinks(files, group = false) {
   message.textContent = failed ? "일부 PDF의 새 탭 링크를 준비하지 못했습니다. 필요하면 새 탭에서 제작 사이트를 열고 다시 생성해 주세요." : "";
 }
 
+function renderLocalCombinedDownloads(files) {
+  const list = document.getElementById("file-list");
+  for (const row of list.querySelectorAll("[data-local-combined]")) row.remove();
+  const paper = files.find(file => file.kind === "paper");
+  if (!paper) return;
+  for (const answer of files.filter(file => file.kind === "answer")) {
+    const name = pdfCombinedDownloads.filename(paper.name, answer.name);
+    const row = document.createElement("li"), description = document.createElement("div");
+    const filename = document.createElement("span"), summary = document.createElement("small");
+    const status = document.createElement("small"), button = document.createElement("button");
+    row.dataset.localCombined = "";
+    description.className = "file-name";
+    filename.textContent = name;
+    summary.textContent = `${paper.pages + answer.pages}쪽`;
+    status.dataset.pdfMergeStatus = "";
+    status.setAttribute("role", "status");
+    button.type = "button";
+    button.className = "download";
+    button.textContent = "다운로드";
+    button.setAttribute("aria-label", name + " 다운로드");
+    description.append(filename, summary, status);
+    row.append(description, button);
+    list.append(row);
+    pdfCombinedDownloads.install(button, name, [() => paper.blob, () => answer.blob]);
+  }
+}
+
 async function prepareDownloadSet(files) {
   if (!files.length) return;
   const results = document.getElementById("results");
@@ -96,7 +123,10 @@ async function prepareDownloadSet(files) {
   document.getElementById("download-status").hidden = true;
   results.hidden = false;
   if (wasHidden) results.scrollIntoView({ behavior: "instant", block: "nearest" });
-  if (!pdfIsEmbedded()) return;
+  if (!pdfIsEmbedded()) {
+    if (typeof pdfCombinedDownloads !== "undefined") renderLocalCombinedDownloads(files);
+    return;
+  }
 
   for (const file of files) {
     if (!file.link.hasAttribute("href")) waitForPdfDownload(file.link);
@@ -134,6 +164,7 @@ async function updateMaterialsList(files, options, result, selection, receipt) {
       body: JSON.stringify({
         title: options.title, subject: options.subject, questionCount: result.questionCount,
         selection, files: attachments, receipt,
+        printedQuestionIds: selection ? result.content?.questions?.map(question => question.id) : undefined,
       }),
       signal: AbortSignal.timeout(180_000),
     });

@@ -11,6 +11,41 @@ function examDifficulty(value) {
   return key && Number.isFinite(Number(key)) ? Number(key) : Infinity;
 }
 
+function notionSubjectNames(property, depth = 0) {
+  if (!property || depth > 4) return [];
+  const type = property.type;
+  const split = value => typeof value === "string" ? value.split(/\s+·\s+|,|\r?\n/).map(name => name.trim()).filter(Boolean) : [];
+  if (type === "select" || type === "status") return split(property[type]?.name);
+  if (type === "multi_select") return (property.multi_select ?? []).flatMap(option => split(option?.name));
+  if (type === "title" || type === "rich_text") {
+    return split((property[type] ?? []).map(part => part.plain_text ?? part.text?.content ?? "").join(""));
+  }
+  if (type === "formula" && property.formula?.type === "string") return split(property.formula.string);
+  if (type === "rollup" && property.rollup?.type === "array") {
+    return (property.rollup.array ?? []).flatMap(value => notionSubjectNames(value, depth + 1));
+  }
+  return [];
+}
+
+function notionQuestionSubject(properties) {
+  if (!properties) return undefined;
+  const key = Object.hasOwn(properties, "과목") ? "과목" : Object.keys(properties).find(name => name.normalize("NFC").trim() === "과목");
+  return key === undefined ? undefined : properties[key];
+}
+
+function withReadableQuestionSubject(entry) {
+  const properties = entry.page?.properties;
+  const property = notionQuestionSubject(properties);
+  if (!property) return entry;
+  const names = notionSubjectNames(property);
+  if (!names.length) return entry;
+  // The print bundle's property reader can consume multi-select but skips formulas and rollups.
+  // Normalize on a copy so the original Notion response and selection revision remain untouched.
+  return { ...entry, page: { ...entry.page, properties: { ...properties,
+    과목: { type: "multi_select", multi_select: names.map(name => ({ name })) },
+  } } };
+}
+
 function sortExamGroups(groups, order, read, number) {
   const get = (page, key) => page ? read(page, key) : "";
   const originalNumber = page => {
@@ -31,7 +66,7 @@ function sortExamGroups(groups, order, read, number) {
     const x = originalNumber(aPage), y = originalNumber(bPage);
     return result || (x === y ? 0 : x < y ? -1 : 1) || compareExamText(read(aPage, "이름"), read(bPage, "이름"));
   };
-  const result = groups.map(group => ({ ...group, entries: [...group.entries].sort(compare) }));
+  const result = groups.map(group => ({ ...group, entries: group.entries.map(withReadableQuestionSubject).sort(compare) }));
   if (order !== "random") result.sort((a, b) => compare(a.entries[0], b.entries[0]));
   return result;
 }
