@@ -74,6 +74,76 @@ function printRuledMathArray(expression, renderMath) {
 
 const printChoiceLabels = "①②③④⑤";
 
+// The bundled rich-text renderer collapses ordinary LF in prose. Carry an
+// explicit break through that renderer, then render it as a real <br> before measuring.
+const notionPrintLineBreak = "\u2028";
+const notionPrintBlockTypes = new Set([
+  "paragraph", "heading_1", "heading_2", "heading_3", "callout", "quote", "toggle",
+  "bulleted_list_item", "numbered_list_item",
+]);
+
+function markMathNotionLineBreaks(block) {
+  if (!notionPrintBlockTypes.has(block?.type)) return;
+  const richText = block[block.type]?.rich_text;
+  if (!Array.isArray(richText)) return;
+  const getText = part => part?.plain_text ?? part?.text?.content ?? "";
+  if (!richText.some(part => part?.type !== "equation" && /[\r\n]/.test(getText(part)))) return;
+  if (block.type === "paragraph") {
+    const source = richText.map(part => part?.type === "equation" ? part.equation?.expression || "" : getText(part)).join("");
+    // Keep the existing five-choice parser's input and spacing unchanged.
+    const markers = [...source.matchAll(/[①②③④⑤]/g)];
+    if (markers.map(match => match[0]).join("") === printChoiceLabels && !source.slice(0, markers[0].index).trim()) return;
+  }
+  const replaceBreaks = text => text.replace(/\r\n?|\n/g, notionPrintLineBreak);
+  for (const part of richText) {
+    if (!part || part.type === "equation") continue;
+    if (typeof part.plain_text === "string") part.plain_text = replaceBreaks(part.plain_text);
+    if (typeof part.text?.content === "string") part.text.content = replaceBreaks(part.text.content);
+  }
+}
+
+function restoreMathNotionLineBreaks(root) {
+  if (!root.textContent.includes(notionPrintLineBreak)) return;
+  const doc = root.ownerDocument;
+  const nodes = [], walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.data.includes(notionPrintLineBreak) && !node.parentElement?.closest(".math,script,style")) nodes.push(node);
+  }
+  for (const node of nodes) {
+    const content = doc.createDocumentFragment();
+    node.data.split(notionPrintLineBreak).forEach((line, index) => {
+      if (index) content.append(doc.createElement("br"));
+      if (line) content.append(doc.createTextNode(line));
+    });
+    node.replaceWith(content);
+  }
+}
+
+function installMathNotionLineBreaks(apiOrigin) {
+  const origin = new URL(apiOrigin, location.href).origin;
+  const blocksPath = /^\/api\/notion\/blocks\/(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/children$/i;
+  const fetchOriginal = window.fetch.bind(window);
+  window.fetch = async (input, options) => {
+    const readingMath = ["math", "common"].includes(document.getElementById("subject")?.value);
+    const response = await fetchOriginal(input, options);
+    if (!response.ok || !readingMath) return response;
+    const method = options?.method ?? (input instanceof Request ? input.method : "GET");
+    if (String(method).toUpperCase() !== "GET") return response;
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (url.origin !== origin || !blocksPath.test(url.pathname)) return response;
+    // Only the PDF app's Notion block reads use this rendering representation.
+    const read = response.json.bind(response);
+    response.json = async () => {
+      const value = await read();
+      if (Array.isArray(value?.results)) value.results.forEach(markMathNotionLineBreaks);
+      return value;
+    };
+    return response;
+  };
+}
+
+if (typeof examApiOrigin === "string" && examApiOrigin) installMathNotionLineBreaks(examApiOrigin);
+
 function collectPrintChoiceMarkers(block) {
   if (!block.matches("p.prose,.condition") || block.querySelector("img,table,.display-math")) return [];
   const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT);
@@ -150,6 +220,7 @@ function formatPrintQuestionHtml(html, { korean, multipleChoice }) {
   const template = document.createElement("template");
   template.innerHTML = html;
   const root = template.content;
+  if (!korean) restoreMathNotionLineBreaks(root);
   if (multipleChoice) normalizePrintChoices(root);
   if (korean) return template.innerHTML;
   for (const paragraph of root.querySelectorAll('.prose,.condition')) {

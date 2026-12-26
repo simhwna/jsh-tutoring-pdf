@@ -29,6 +29,7 @@ function questionTypeFromAnswer(answer, richText, mathQuestionHtml) {
 
 const answerPrintCss = `
 .answers-table td:nth-child(2){overflow-wrap:normal;word-break:normal}
+.answers-table :is(th,td):nth-child(3){font-family:ExamGuideSans,PrintFallback,sans-serif!important}
 .answers-table .answer-value{display:inline-block;vertical-align:middle}
 .answers-table .answer-value .math{display:inline-block;white-space:nowrap;vertical-align:middle}
 .answers-table .answer-step{display:block}
