@@ -34,9 +34,28 @@ const answerPrintCss = `
 .answers-table .answer-step{display:block}
 `;
 
+const schoolMathCoverLabels = new WeakMap();
+const schoolMathCoverAttr = "data-school-math-cover-subject";
+
+function schoolMathSubjectNames(names) {
+  const subjects = [...new Set(names.map(name => name.trim()).filter(Boolean))];
+  const commonMathPair = ["공통수학1", "공통수학2"];
+  if (!commonMathPair.every(name => subjects.includes(name))) return subjects;
+  return [...new Set(subjects.map(name => commonMathPair.includes(name) ? "공통수학" : name))];
+}
+
+function schoolMathCoverMarker(question) {
+  const label = schoolMathCoverLabels.get(question);
+  if (label === undefined) return "";
+  const escaped = label.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  return ` ${schoolMathCoverAttr}="${escaped}"`;
+}
+
 function formatAnswerHtml(question, renderMath, escapeHtml) {
+  const coverMarker = schoolMathCoverMarker(question);
   const choice = multipleChoiceNumberFromAnswer(question.answer);
-  if (choice) return `<span class="answer-value">${choice}</span>`;
+  if (choice) return `<span class="answer-value"${coverMarker}>${choice}</span>`;
   function text(value) {
     value = String(value ?? "");
     const delimiters = /\$\$([\s\S]+?)\$\$|\$([^$\n]+)\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g;
@@ -58,7 +77,7 @@ function formatAnswerHtml(question, renderMath, escapeHtml) {
   const html = Array.isArray(richText) && richText.length ? richText.map(part =>
     part.type === "equation" ? renderMath(part.equation?.expression || "") : text(part.plain_text ?? part.text?.content ?? "")
   ).join("") : text(question.answer);
-  return `<span class="answer-value">${html}</span>`;
+  return `<span class="answer-value"${coverMarker}>${html}</span>`;
 }
 
 function answerPropertyName(value, subject) {
@@ -114,6 +133,14 @@ function kiceMathColumn(questions, index, options, top, second, bottom) {
 function layoutMathPaper(content, options, api) {
   const bottom = 1067.28, x = [87.9, 436.56], width = 317.6;
   const pages = [api.newPage()], plan = [], questions = content.questions;
+  if (questions.length && options.subject === "common") {
+    // Notion multi-select values arrive joined with a middle dot in answerProperties.
+    const names = questions.flatMap(question => (question.answerProperties?.["과목"] ?? "").split(" · "));
+    // The answer renderer, including answer-only regeneration, reuses these question objects.
+    schoolMathCoverLabels.set(questions[0], schoolMathSubjectNames(names).join(" · "));
+  } else if (questions.length) {
+    schoolMathCoverLabels.delete(questions[0]);
+  }
   const firstTypeTop = options.subject === 'math' ? 290.85 : 268;
   if (questions[0]?.renderedHeightPt > bottom - (options.separateTypes !== false ? firstTypeTop : 227.67)) pages[0].compact = true;
   let page = 0, column = 0, index = 0, previousType = null;
@@ -156,7 +183,10 @@ function layoutMathPaper(content, options, api) {
     }
     for (let slot = 0; slot < slots.length; slot++) {
       const question = questions[index++];
-      pages[page].items.push(api.item(x[column], slots[slot], api.question(question, options.subject), width, { questionId: question.id }));
+      const html = api.question(question, options.subject);
+      const marker = schoolMathCoverMarker(question);
+      const markedHtml = marker ? html.replace(/^<article\b/, start => start + marker) : html;
+      pages[page].items.push(api.item(x[column], slots[slot], markedHtml, width, { questionId: question.id }));
       const entry = { id: question.id, displayNumber: question.displayNumber, sourceNumber: question.sourceNumber,
         renderedHeightPt: question.renderedHeightPt, densityClass: question.densityClass,
         page: page + 1, column: column + 1, slot: slot + 1, x: x[column], y: slots[slot] };
@@ -230,7 +260,32 @@ function keepScoreLabelsTogether(html) {
   return container.innerHTML;
 }
 
+function applySchoolMathCoverSubject(doc) {
+  const marker = doc.querySelector(`.question[${schoolMathCoverAttr}], .answer-value[${schoolMathCoverAttr}]`);
+  if (!marker) return;
+  const cover = doc.querySelector(".page");
+  const subtitle = cover?.querySelector(".subject, .laterSubject");
+  if (!subtitle) return;
+  subtitle.textContent = marker.getAttribute(schoolMathCoverAttr);
+  if (!subtitle.textContent) return;
+
+  // Keep the complete list inside the A3 cover's existing 667.02 pt text area.
+  const available = Math.min(subtitle.clientWidth || Infinity, cover.clientWidth, 667.02 * 4 / 3);
+  if (!available) return;
+  subtitle.style.whiteSpace = "nowrap";
+  const range = doc.createRange();
+  range.selectNodeContents(subtitle);
+  if (range.getBoundingClientRect().width > available) {
+    subtitle.style.letterSpacing = "normal";
+    const width = range.getBoundingClientRect().width;
+    const fontSize = parseFloat(doc.defaultView.getComputedStyle(subtitle).fontSize);
+    if (width > available) subtitle.style.fontSize = `${Math.floor(fontSize * available / width * 10) / 10}px`;
+  }
+}
+
 function validatePrintInlineLayout(doc) {
+  // Both final PDF paths pass through here after template layout and before PDF export.
+  applySchoolMathCoverSubject(doc);
   const issues = [];
   for (const label of doc.querySelectorAll(".bracket-label")) {
     const labelBox = label.getBoundingClientRect();
