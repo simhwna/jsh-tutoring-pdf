@@ -93,13 +93,13 @@ function formatQuestionRanges(questions) {
 
 function typeHeading(type) { return type === "multiple" ? "5지선다형" : "단답형"; }
 
-function commonMathPrintSubject(questions) {
+function commonMathPrintSubject(questions, databaseName) {
   const first = /^(다항식|복소수와 이차방정식|이차방정식과 이차함수|여러 가지 방정식과 부등식|방정식과 부등식|경우의 수|순열과 조합|행렬)$/;
   const second = /^(도형의 방정식|평면좌표|직선의 방정식|원의 방정식|도형의 이동|집합|명제|집합과 명제|함수|함수와 그래프|유리함수|무리함수)$/;
   const units = questions.map(question => String(question.unit || "").trim());
   if (units.length && units.every(unit => first.test(unit))) return "공통수학1";
   if (units.length && units.every(unit => second.test(unit))) return "공통수학2";
-  return "공통수학";
+  return databaseName;
 }
 
 function kiceMathColumn(questions, index, options, top, second, bottom) {
